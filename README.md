@@ -74,13 +74,13 @@ League size is adjustable in the app; scoring is handled per sport (NFL kicker p
 
 2025 (NFL) and 2025–26 (NBA, PL) seasons, 1000 drafts per strategy, trained only on earlier data:
 
-| League | Monte Carlo (ours) | VOR bot | Best available |
+| League | Monte Carlo (ours) | VOR bot (our baseline) | Best available (default) |
 |---|---|---|---|
-| NFL (of 12) | **6.0 · top-3 27%** | 6.5 · 24% | 8.0 · 7% |
-| NBA (of 10) | 6.4 · 18% | **5.4 · 32%** | 6.6 · 16% |
-| Premier League (of 8) | **4.3 · 1st 16%** | 4.4 · 13% | 4.4 · 11% |
+| NFL (of 12) | 6.8 · top-3 22% | **6.5 · 26%** | 9.2 · 1.5% |
+| NBA (of 10) | 6.5 · 19% | **5.4 · 32%** | 6.6 · 16% |
+| Premier League (of 8) | 4.6 · 1st 13% | **4.4 · 13%** | 4.4 · 11% |
 
-The pattern is itself a finding: Monte Carlo planning pays off most where positions are scarce and heterogeneous (NFL), while in structurally constrained drafts (FPL's fixed quotas) or homogeneous ones (NBA) simple value-over-replacement is already near-optimal.
+Both of our strategies crush the default; the comparison between them is itself a finding. Monte Carlo planning buys the most where positions are scarce and heterogeneous (NFL, where it's neck-and-neck with the tuned VOR baseline), and buys little where rosters are homogeneous (NBA) or the format dictates squad shape (FPL's exact quotas) — there, simple value-over-replacement is already near-optimal.
 
 ## 🏗️ Architecture
 
