@@ -12,3 +12,4 @@ backtest_log_fpl.txt
 Dockerfile
 Dockerfile.vercel
 vercel.json
+.streamlit/secrets.toml

@@ -8,3 +8,4 @@ __pycache__
 backtest_log.txt
 backtest_log_nba.txt
 backtest_log_fpl.txt
+.streamlit/secrets.toml

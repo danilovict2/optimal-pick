@@ -3,6 +3,7 @@ __pycache__/
 .vercel/
 data_cache/
 leagues/
+.streamlit/secrets.toml
 backtest_log.txt
 backtest_log_nba.txt
 backtest_log_fpl.txt

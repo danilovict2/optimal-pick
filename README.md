@@ -36,7 +36,7 @@ The hosted app runs on Vercel from `Dockerfile.vercel`. See [DEPLOY.md](DEPLOY.m
 - 🤖 **Monte Carlo draft bot** — every recommendation comes from simulating the rest of your draft dozens of times, in under ~2 s per pick.
 - 🎙️ **Live draft helper** — enter the real picks as they happen in your actual draft and get told who to take.
 - 📝 **Pick & draft grades** — every pick graded against thousands of simulated drafts; a letter grade for your whole draft at the end.
-- 📋 **My Team** — finished drafts are saved as leagues; get your optimal lineup each week from recent form, injuries, byes, and availability flags.
+- 📋 **My Team** — finished drafts are saved as leagues under the key in the page URL, so a reload brings the draft and those leagues back. Weekly lineups use recent form, injuries, byes, and availability flags.
 - 📈 **Honest backtests** — drafts replayed against what players *actually did*, scored week by week with real lineup rules.
 
 ## 📖 Usage

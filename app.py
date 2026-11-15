@@ -1,6 +1,9 @@
 """Streamlit app: live mock draft vs bots, backtest results, weekly
 start/sit -- for NFL, NBA, and Premier League (FPL Draft) leagues."""
 
+import json
+import os
+import secrets
 from pathlib import Path
 
 import altair as alt
@@ -11,7 +14,10 @@ import streamlit as st
 from config import LEAGUES
 from draft_sim import make_pool, mc_pick, snake_order, vor_pick
 from grades import draft_grade, pick_grade, simulate_reference
-from league_store import list_leagues, load_league, save_league
+from league_store import (
+    StoreError, list_leagues, load_draft, load_league, resolve_picks,
+    save_draft, save_league, using_db, valid_owner,
+)
 from optimizer import best_lineup
 from projections import league_engine, league_module
 
@@ -84,20 +90,127 @@ def load_engine(league_key: str, teams: int):
     return pool, ref, league, draft_season
 
 
+def _query_key() -> str:
+    value = st.query_params.get("key", "")
+    if isinstance(value, (list, tuple)):
+        value = value[0] if value else ""
+    return str(value).strip()
+
+
+def _drop_owner_state():
+    """Forget the draft and the widgets that a saved draft presets."""
+    for key in (
+        "draft", "_draft_sig", "remote_draft", "_remote_owner",
+        "draft_restore_error", "db_error", "sport", "draft_mode",
+        "draft_seed", "league_name", "owner_paste",
+    ):
+        st.session_state.pop(key, None)
+    for key in list(st.session_state.keys()):
+        if key.startswith(("teams_", "slot_", "my_pick_", "opp_pick_")):
+            del st.session_state[key]
+
+
+def open_other_key():
+    candidate = str(st.session_state.get("owner_paste", "")).strip().lower()
+    if not valid_owner(candidate):
+        st.session_state.owner_error = "That key isn't valid."
+        return
+    st.session_state.owner_error = None
+    if candidate == st.session_state.get("owner_id"):
+        return
+    _drop_owner_state()
+    st.session_state.owner_id = candidate
+    # Not bind="query-params": a bound widget drops the param when the value
+    # equals its default, which would mint a new owner on the next reload.
+    st.query_params["key"] = candidate
+
+
 # ---------- sidebar ----------
 st.sidebar.markdown('<div class="op-brand">Optimal <span>Pick</span></div>'
                     '<div class="op-rule"></div>', unsafe_allow_html=True)
+
+shown_key = _query_key()
+canonical = shown_key.lower()
+if valid_owner(canonical):
+    owner = canonical
+elif valid_owner(str(st.session_state.get("owner_id", ""))):
+    owner = st.session_state.owner_id
+else:
+    owner = secrets.token_hex(8)
+if shown_key != owner:
+    st.query_params["key"] = owner
+st.session_state.owner_id = owner
+
+if st.session_state.get("_remote_owner") != owner:
+    try:
+        st.session_state.remote_draft = load_draft(owner)
+        st.session_state.db_error = None
+    except StoreError:
+        st.session_state.remote_draft = None
+        st.session_state.db_error = (
+            "Couldn't reach Tiger Data. Leagues may not save.")
+    st.session_state._remote_owner = owner
+
+saved_draft = st.session_state.get("remote_draft") or {}
+
+st.sidebar.code(owner, language=None)
+st.sidebar.caption("Bookmark this page. Anyone with this key can open "
+                   "these leagues.")
+with st.sidebar.expander("Open another key"):
+    st.text_input("League key", key="owner_paste",
+                  placeholder="paste a key", label_visibility="collapsed")
+    st.button("Open key", key="open_owner", on_click=open_other_key)
+if st.session_state.get("owner_error"):
+    st.sidebar.error(st.session_state.owner_error)
+
+if os.environ.get("VERCEL") and not using_db():
+    st.sidebar.warning(
+        "Leagues will not survive a reload. Tiger Data is not connected.")
+
+if "sport" not in st.session_state:
+    sport0 = saved_draft.get("sport")
+    st.session_state.sport = sport0 if sport0 in LEAGUES else "nfl"
 league_key = st.sidebar.selectbox(
-    "League", list(LEAGUES), format_func=lambda k: LEAGUES[k]["label"])
+    "League", list(LEAGUES), format_func=lambda k: LEAGUES[k]["label"],
+    key="sport")
 CFG = LEAGUES[league_key]
 MOD = league_module(league_key)
-teams = int(st.sidebar.number_input("League size", 4, 20, CFG["teams"],
-                                    key=f"teams_{league_key}"))
-slot = st.sidebar.number_input("Your slot", 1, teams, min(5, teams),
-                               key=f"slot_{league_key}")
-mode = st.sidebar.radio("Mode", ["Mock draft", "Live draft helper"])
+
+teams_key = f"teams_{league_key}"
+if teams_key not in st.session_state:
+    teams0 = int(CFG["teams"])
+    if saved_draft.get("sport") == league_key:
+        teams0 = int(saved_draft["teams"])
+    st.session_state[teams_key] = max(4, min(20, teams0))
+teams = int(st.sidebar.number_input(
+    "League size", min_value=4, max_value=20, key=teams_key))
+
+slot_key = f"slot_{league_key}"
+if slot_key not in st.session_state:
+    slot0 = min(5, teams)
+    if (saved_draft.get("sport") == league_key
+            and int(saved_draft.get("teams", -1)) == teams):
+        slot0 = int(saved_draft["slot"]) + 1
+    st.session_state[slot_key] = max(1, min(teams, slot0))
+elif not 1 <= int(st.session_state[slot_key]) <= teams:
+    st.session_state[slot_key] = max(1, min(teams, int(st.session_state[slot_key])))
+slot = int(st.sidebar.number_input(
+    "Your slot", min_value=1, max_value=teams, key=slot_key))
+
+if "draft_mode" not in st.session_state:
+    live0 = (saved_draft.get("sport") == league_key
+             and bool(saved_draft.get("live")))
+    st.session_state.draft_mode = "Live draft helper" if live0 else "Mock draft"
+mode = st.sidebar.radio(
+    "Mode", ["Mock draft", "Live draft helper"], key="draft_mode")
 R = st.sidebar.slider("Rollouts per pick", 8, 128, 64, step=8)
-seed = st.sidebar.number_input("Seed", 0, 99999, 42)
+if "draft_seed" not in st.session_state:
+    seed0 = 42
+    if saved_draft.get("sport") == league_key and "seed" in saved_draft:
+        seed0 = int(saved_draft["seed"])
+    st.session_state.draft_seed = max(0, min(99999, seed0))
+seed = int(st.sidebar.number_input(
+    "Seed", min_value=0, max_value=99999, key="draft_seed"))
 
 pool, ref, LEAGUE, DRAFT_SEASON = load_engine(league_key, teams)
 st.sidebar.caption(f"{MOD.season_label(DRAFT_SEASON)} projections, trained "
@@ -109,15 +222,58 @@ ORDER = snake_order(LEAGUE["teams"], LEAGUE["rounds"])
 POS = pool["pos_order"]
 
 
+def _payload(d: dict) -> dict:
+    df = pool["df"]
+    return {
+        "sport": d["league"],
+        "name": d["name"],
+        "teams": int(d["teams"]),
+        "slot": int(d["slot"]),
+        "seed": int(d.get("seed", seed)),
+        "live": bool(d["live"]),
+        "saved": bool(d["saved"]),
+        "picks": [
+            {"round": int(r), "team": int(t),
+             "player_id": str(df.loc[i, "player_id"])}
+            for r, t, i in d["picks"]
+        ],
+    }
+
+
+def _sig(payload: dict) -> str:
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+
+def remember():
+    """Write the in-progress draft when it changed. Skips identical saves."""
+    d = st.session_state.get("draft")
+    if not d or d.get("league") != league_key or d.get("teams") != LEAGUE["teams"]:
+        return
+    payload = _payload(d)
+    sig = _sig(payload)
+    if sig == st.session_state.get("_draft_sig"):
+        return
+    try:
+        save_draft(owner, payload)
+    except StoreError:
+        st.session_state.db_error = (
+            "Couldn't reach Tiger Data. This draft may not survive a reload.")
+        return
+    st.session_state._draft_sig = sig
+    st.session_state.remote_draft = payload
+    st.session_state.db_error = None
+
+
 def new_draft(slot: int, seed: int, live: bool, name: str):
     st.session_state.draft = {
         "slot": slot - 1,
         "league": league_key,
         "teams": LEAGUE["teams"],
-        "name": name,
+        "name": name.strip() or "My League",
         "saved": False,
         "live": live,  # live helper: user records every real pick
-        "rng": np.random.default_rng(seed),
+        "seed": int(seed),
+        "rng": np.random.default_rng(int(seed)),
         "avail": np.ones(len(pool["proj"]), dtype=bool),
         "pos_counts": np.zeros((LEAGUE["teams"], len(POS)), dtype=int),
         "rosters": [[] for _ in range(LEAGUE["teams"])],
@@ -125,6 +281,55 @@ def new_draft(slot: int, seed: int, live: bool, name: str):
         "pick_no": 0,
         "rec": None,  # cached MC recommendation for the current pick
     }
+    st.session_state.draft_restore_error = None
+    st.session_state._draft_sig = None
+    remember()
+
+
+def restore_draft():
+    """Rebuild the saved draft after the pool exists. Indexes are not durable."""
+    payload = st.session_state.get("remote_draft")
+    if not payload or "draft" in st.session_state:
+        return
+    if (payload.get("sport") != league_key
+            or int(payload.get("teams", -1)) != LEAGUE["teams"]):
+        return
+    if not 0 <= int(payload.get("slot", -1)) < LEAGUE["teams"]:
+        st.session_state.draft_restore_error = (
+            "This draft couldn't be restored. Start a new one. "
+            "Finished leagues are still in My Team.")
+        return
+    id_to_idx: dict[str, int] = {}
+    for i, pid in enumerate(pool["df"]["player_id"].tolist()):
+        id_to_idx.setdefault(str(pid), i)
+    try:
+        indexes = resolve_picks(payload.get("picks") or [], id_to_idx, ORDER)
+    except (ValueError, KeyError, TypeError):
+        st.session_state.draft_restore_error = (
+            "This draft couldn't be restored because the player pool changed. "
+            "Start a new one. Finished leagues are still in My Team.")
+        return
+    d = {
+        "slot": int(payload["slot"]),
+        "league": league_key,
+        "teams": LEAGUE["teams"],
+        "name": payload.get("name") or "My League",
+        "saved": bool(payload.get("saved")),
+        "live": bool(payload.get("live")),
+        "seed": int(payload.get("seed", 0)),
+        "rng": np.random.default_rng(int(payload.get("seed", 0))),
+        "avail": np.ones(len(pool["proj"]), dtype=bool),
+        "pos_counts": np.zeros((LEAGUE["teams"], len(POS)), dtype=int),
+        "rosters": [[] for _ in range(LEAGUE["teams"])],
+        "picks": [],
+        "pick_no": 0,
+        "rec": None,
+    }
+    st.session_state.draft = d
+    for idx in indexes:
+        apply_pick(d, idx)
+    st.session_state.draft_restore_error = None
+    st.session_state._draft_sig = _sig(_payload(d))
 
 
 def apply_pick(d: dict, i: int):
@@ -191,15 +396,24 @@ def roster_records(roster: list[int]) -> list[dict]:
              "proj": round(float(pool["proj"][i]), 1)} for i in roster]
 
 
-league_name = st.sidebar.text_input("League name", "My League")
-if st.sidebar.button("Start new draft", type="primary"):
+if "league_name" not in st.session_state:
+    st.session_state.league_name = saved_draft.get("name") or "My League"
+league_name = st.sidebar.text_input("League name", key="league_name")
+if st.sidebar.button("Start new draft", type="primary", key="start_draft"):
     new_draft(slot, seed, live=mode.startswith("Live"), name=league_name)
+elif "draft" not in st.session_state:
+    restore_draft()
+
+if st.session_state.get("db_error"):
+    st.error(st.session_state.db_error)
 
 tab_draft, tab_team, tab_back = st.tabs(["Draft", "My Team", "Backtest"])
 
 # ---------- Draft ----------
 with tab_draft:
     if "draft" not in st.session_state:
+        if st.session_state.get("draft_restore_error"):
+            st.warning(st.session_state.draft_restore_error)
         hint("Pick a slot in the sidebar and start a draft.")
     elif (st.session_state.draft.get("league") != league_key
           or st.session_state.draft["teams"] != LEAGUE["teams"]):
@@ -209,6 +423,7 @@ with tab_draft:
         d = st.session_state.draft
         if not d["live"]:
             advance_bots(d)
+        remember()
         left, right = st.columns([3, 2])
 
         with right:
@@ -221,13 +436,23 @@ with tab_draft:
             if d["pick_no"] >= TOTAL_PICKS:
                 st.subheader("Draft complete")
                 if not d["saved"]:
-                    d["name"] = save_league(
-                        d["name"], LEAGUE, DRAFT_SEASON, d["slot"],
-                        [roster_records(ro) for ro in d["rosters"]], d["live"],
-                        league_key)
-                    d["saved"] = True
-                st.caption(f"Saved as \"{d['name']}\". Weekly lineups are in "
-                           f"My Team.")
+                    try:
+                        d["name"] = save_league(
+                            d["name"], LEAGUE, DRAFT_SEASON, d["slot"],
+                            [roster_records(ro) for ro in d["rosters"]],
+                            d["live"], league_key, owner_id=owner)
+                        d["saved"] = True
+                    except StoreError:
+                        st.session_state.db_error = (
+                            "Couldn't reach Tiger Data. This league is not "
+                            "saved yet.")
+                    else:
+                        remember()
+                if d["saved"]:
+                    st.caption(f"Saved as \"{d['name']}\". Weekly lineups are in "
+                               f"My Team.")
+                else:
+                    st.warning("This league is not saved yet.")
                 total, lineup = best_lineup(roster_df(d["rosters"][d["slot"]]), LEAGUE)
                 st.markdown(f"**Best lineup: {total:.0f} projected pts**")
                 st.dataframe(lineup[["slot", "name", "position", "proj"]].round(1),
@@ -271,11 +496,13 @@ with tab_draft:
 
                 choice = player_select(d, "Player", f"my_pick_{d['pick_no']}",
                                        preselect=int(best["idx"]))
-                if st.button("Draft", type="primary"):
+                if st.button("Draft", type="primary", key="confirm_pick"):
                     apply_pick(d, int(choice))
+                    remember()
                     st.rerun()
-                if d["live"] and st.button("Undo"):
+                if d["live"] and st.button("Undo", key="undo_pick"):
                     undo_pick(d)
+                    remember()
                     st.rerun()
                 if d["rosters"][d["slot"]]:
                     st.markdown("**Your roster**")
@@ -289,11 +516,13 @@ with tab_draft:
                 choice = player_select(d, "They took",
                                        f"opp_pick_{d['pick_no']}")
                 col1, col2 = st.columns(2)
-                if col1.button("Record", type="primary"):
+                if col1.button("Record", type="primary", key="record_pick"):
                     apply_pick(d, int(choice))
+                    remember()
                     st.rerun()
-                if col2.button("Undo"):
+                if col2.button("Undo", key="undo_opp"):
                     undo_pick(d)
+                    remember()
                     st.rerun()
                 if d["rosters"][d["slot"]]:
                     st.markdown("**Your roster**")
@@ -366,12 +595,25 @@ with tab_team:
         rdf["proj"] = rdf["proj"].fillna(0.0)
         return rdf
 
-    saved = list_leagues(league_key)
-    if not saved:
+    lg = None
+    try:
+        saved_names = list_leagues(league_key, owner)
+    except StoreError:
+        st.session_state.db_error = (
+            "Couldn't reach Tiger Data. Saved leagues can't be loaded.")
+        saved_names = []
+    if not saved_names:
         hint("No leagues yet. Draft one first.")
     else:
-        pick_league = st.selectbox("League", saved)
-        lg = load_league(pick_league)
+        pick_league = st.selectbox("League", saved_names, key="my_team_league")
+        try:
+            lg = load_league(pick_league, owner, league_key)
+        except StoreError:
+            st.error("Couldn't reach Tiger Data.")
+            lg = None
+        if lg is None:
+            lg = {}
+    if saved_names and lg:
         lg_cfg = {**LEAGUES[lg.get("league", "nfl")],
                   "teams": lg["teams"], "rounds": lg["rounds"]}
         mine = lg["rosters"][lg["my_slot"]]
