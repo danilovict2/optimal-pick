@@ -1,7 +1,14 @@
 .git
 .venv
+.claude
+.vercel
 __pycache__
-data_cache
-leagues
-backtest_log*.txt
+**/__pycache__
+*.pyc
+backtest_log.txt
+backtest_log_nba.txt
+backtest_log_fpl.txt
 .python-version
+Dockerfile
+Dockerfile.vercel
+vercel.json

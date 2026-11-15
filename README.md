@@ -4,7 +4,7 @@ A fantasy draft war room for **NFL, NBA, and the Premier League**: ML-projected 
 
 ## 🚀 Quick Start
 
-Ensure you have [uv](https://docs.astral.sh/uv/getting-started/installation/) installed (or [Docker](https://www.docker.com/get-started), see below).
+Ensure you have [uv](https://docs.astral.sh/uv/getting-started/installation/) installed.
 
 ### Clone the project
 
@@ -26,13 +26,9 @@ Open [http://localhost:8501](http://localhost:8501). Pick a league in the sideba
 
 > The first load of each league downloads its data and trains the model (a minute or so). After that everything is cached — past seasons forever, the current season refreshed daily.
 
-### Run with Docker (alternative)
+### Deploy
 
-```bash
-docker compose up -d --build
-```
-
-Then open [http://localhost](http://localhost).
+The hosted app runs on Vercel from `Dockerfile.vercel`. See [DEPLOY.md](DEPLOY.md).
 
 ## ✨ Features
 

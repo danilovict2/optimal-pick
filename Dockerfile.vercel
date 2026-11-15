@@ -1,0 +1,28 @@
+# Vercel Container Runtime. The process must listen on $PORT (default 80).
+# data_cache is baked in: stats.nba.com blocks most datacenter IPs, so the
+# app falls back to this cache when a live refresh fails.
+FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim
+
+WORKDIR /app
+
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_NO_CACHE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    STREAMLIT_SERVER_ADDRESS=0.0.0.0 \
+    STREAMLIT_SERVER_HEADLESS=true \
+    STREAMLIT_SERVER_ENABLE_CORS=false \
+    STREAMLIT_SERVER_ENABLE_XSRF_PROTECTION=false \
+    STREAMLIT_SERVER_FILE_WATCHER_TYPE=none \
+    STREAMLIT_BROWSER_GATHER_USAGE_STATS=false
+
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev
+
+COPY . .
+RUN mkdir -p leagues
+
+EXPOSE 80
+
+CMD ["sh", "-c", "export STREAMLIT_SERVER_PORT=${PORT:-80}; exec uv run --frozen --no-sync streamlit run app.py"]
