@@ -1,58 +1,24 @@
 """Saved leagues and the one in-progress draft for each owner.
 
-Tiger Data (Postgres) when TIGERDATA_SERVICE_URL is set, otherwise JSON
-files under leagues/{owner}/ so a local `uv run` still keeps drafts.
+Stored as JSON files under leagues/{owner}/.
 Picks store player ids. Pool indexes move when projections are refreshed.
 """
 
 import json
-import os
 import re
 from datetime import date
 from pathlib import Path
 
 LEAGUES_DIR = Path(__file__).parent / "leagues"
 _OWNER_RE = re.compile(r"^[0-9a-f]{16}$")
-_schema_ready = False
 
 
 class StoreError(Exception):
-    """Storage failed. The message is safe to show and never includes a DSN."""
+    """Storage failed. The message is safe to show."""
 
 
 def valid_owner(owner_id: str | None) -> bool:
     return bool(owner_id) and bool(_OWNER_RE.fullmatch(owner_id))
-
-
-def service_url() -> str | None:
-    """Connection string, or None when the file store should be used."""
-    url = os.environ.get("TIGERDATA_SERVICE_URL", "").strip()
-    if not url:
-        url = _secrets_url()
-    if not url:
-        return None
-    query = url.partition("?")[2]
-    if "sslmode=" not in query:
-        url = f"{url}{'&' if query else '?'}sslmode=require"
-    return url
-
-
-def using_db() -> bool:
-    return service_url() is not None
-
-
-def _secrets_url() -> str:
-    try:
-        import streamlit as st
-        from streamlit.runtime.scriptrunner import get_script_run_ctx
-
-        if get_script_run_ctx(suppress_warning=True) is None:
-            return ""
-        if "TIGERDATA_SERVICE_URL" not in st.secrets:
-            return ""
-        return str(st.secrets["TIGERDATA_SERVICE_URL"]).strip()
-    except Exception:
-        return ""
 
 
 def _check_owner(owner_id: str) -> None:
@@ -66,18 +32,6 @@ def _slug(name: str) -> str:
 
 def _canon(value) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
-
-
-def _obj(value):
-    if isinstance(value, str):
-        return json.loads(value)
-    return value
-
-
-def _iso(value) -> str:
-    if hasattr(value, "isoformat"):
-        return value.isoformat()
-    return str(value)
 
 
 def resolve_picks(picks: list[dict], id_to_idx: dict[str, int],
@@ -219,176 +173,6 @@ def _load_draft_file(owner_id: str) -> dict | None:
     return json.loads(path.read_text())
 
 
-# ---------- Tiger Data ----------
-
-_SCHEMA = (
-    """
-    CREATE TABLE IF NOT EXISTS op_leagues (
-        owner_id text NOT NULL,
-        sport text NOT NULL,
-        slug text NOT NULL,
-        name text NOT NULL,
-        created date NOT NULL,
-        draft_season integer NOT NULL,
-        teams integer NOT NULL,
-        rounds integer NOT NULL,
-        my_slot integer NOT NULL,
-        live boolean NOT NULL,
-        rosters jsonb NOT NULL,
-        updated_at timestamptz NOT NULL DEFAULT now(),
-        PRIMARY KEY (owner_id, sport, slug)
-    )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS op_drafts (
-        owner_id text PRIMARY KEY,
-        sport text NOT NULL,
-        name text NOT NULL,
-        teams integer NOT NULL,
-        slot integer NOT NULL,
-        seed integer NOT NULL,
-        live boolean NOT NULL,
-        saved boolean NOT NULL,
-        picks jsonb NOT NULL,
-        updated_at timestamptz NOT NULL DEFAULT now()
-    )
-    """,
-)
-
-
-def _connect():
-    import psycopg
-
-    url = service_url()
-    if not url:
-        raise StoreError("Couldn't reach Tiger Data.")
-    try:
-        return psycopg.connect(url, autocommit=True, connect_timeout=8)
-    except psycopg.Error:
-        raise StoreError("Couldn't reach Tiger Data.") from None
-
-
-def _ensure_schema(conn) -> None:
-    global _schema_ready
-    if _schema_ready:
-        return
-    for statement in _SCHEMA:
-        conn.execute(statement)
-    _schema_ready = True
-
-
-def _with_db(fn):
-    try:
-        with _connect() as conn:
-            _ensure_schema(conn)
-            return fn(conn)
-    except StoreError:
-        raise
-    except Exception:
-        # Programming errors and server errors can echo the DSN.
-        raise StoreError("Couldn't reach Tiger Data.") from None
-
-
-def _row_league(row) -> dict:
-    return {
-        "name": row[0],
-        "league": row[1],
-        "created": _iso(row[2]),
-        "draft_season": int(row[3]),
-        "teams": int(row[4]),
-        "rounds": int(row[5]),
-        "my_slot": int(row[6]),
-        "live": bool(row[7]),
-        "rosters": _obj(row[8]),
-    }
-
-
-def _save_league_db(name, league, draft_season, my_slot, rosters, live,
-                    league_key, owner_id) -> str:
-    from psycopg.types.json import Jsonb
-
-    rosters = json.loads(json.dumps(rosters))
-
-    def run(conn):
-        rows = conn.execute(
-            """
-            SELECT name, sport, created, draft_season, teams, rounds,
-                   my_slot, live, rosters
-            FROM op_leagues
-            WHERE owner_id = %s AND sport = %s
-            """,
-            (owner_id, league_key),
-        ).fetchall()
-        taken = set()
-        for row in rows:
-            data = _row_league((row[0], row[1], row[2], row[3], row[4],
-                                row[5], row[6], row[7], row[8]))
-            if _same(data, rosters, my_slot, league["teams"], league["rounds"]):
-                return data["name"]
-            taken.add(_slug(data["name"]))
-        final = _dedup(name, taken)
-        conn.execute(
-            """
-            INSERT INTO op_leagues (
-                owner_id, sport, slug, name, created, draft_season,
-                teams, rounds, my_slot, live, rosters
-            )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            """,
-            (
-                owner_id, league_key, _slug(final), final, date.today(),
-                int(draft_season), int(league["teams"]), int(league["rounds"]),
-                int(my_slot), bool(live), Jsonb(rosters),
-            ),
-        )
-        return final
-
-    return _with_db(run)
-
-
-def _list_leagues_db(league_key: str | None, owner_id: str) -> list[str]:
-    def run(conn):
-        if league_key is None:
-            rows = conn.execute(
-                """
-                SELECT name FROM op_leagues
-                WHERE owner_id = %s
-                ORDER BY updated_at DESC, name DESC
-                """,
-                (owner_id,),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                """
-                SELECT name FROM op_leagues
-                WHERE owner_id = %s AND sport = %s
-                ORDER BY updated_at DESC, name DESC
-                """,
-                (owner_id, league_key),
-            ).fetchall()
-        return [row[0] for row in rows]
-
-    return _with_db(run)
-
-
-def _load_league_db(name: str, owner_id: str, league_key: str) -> dict:
-    def run(conn):
-        row = conn.execute(
-            """
-            SELECT name, sport, created, draft_season, teams, rounds,
-                   my_slot, live, rosters
-            FROM op_leagues
-            WHERE owner_id = %s AND sport = %s AND slug = %s
-            """,
-            (owner_id, league_key, _slug(name)),
-        ).fetchone()
-        if row is None:
-            raise StoreError("That league isn't saved.")
-        return _row_league(row)
-
-    return _with_db(run)
-
-
 def _draft_payload(payload: dict) -> dict:
     required = ("sport", "name", "teams", "slot", "seed", "live", "saved", "picks")
     if any(key not in payload for key in required):
@@ -412,64 +196,6 @@ def _draft_payload(payload: dict) -> dict:
     }
 
 
-def _save_draft_db(owner_id: str, payload: dict) -> None:
-    from psycopg.types.json import Jsonb
-
-    body = _draft_payload(payload)
-
-    def run(conn):
-        conn.execute(
-            """
-            INSERT INTO op_drafts (
-                owner_id, sport, name, teams, slot, seed, live, saved, picks
-            )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (owner_id) DO UPDATE SET
-                sport = EXCLUDED.sport,
-                name = EXCLUDED.name,
-                teams = EXCLUDED.teams,
-                slot = EXCLUDED.slot,
-                seed = EXCLUDED.seed,
-                live = EXCLUDED.live,
-                saved = EXCLUDED.saved,
-                picks = EXCLUDED.picks,
-                updated_at = now()
-            """,
-            (
-                owner_id, body["sport"], body["name"], body["teams"],
-                body["slot"], body["seed"], body["live"], body["saved"],
-                Jsonb(body["picks"]),
-            ),
-        )
-
-    _with_db(run)
-
-
-def _load_draft_db(owner_id: str) -> dict | None:
-    def run(conn):
-        row = conn.execute(
-            """
-            SELECT sport, name, teams, slot, seed, live, saved, picks
-            FROM op_drafts WHERE owner_id = %s
-            """,
-            (owner_id,),
-        ).fetchone()
-        if row is None:
-            return None
-        return {
-            "sport": row[0],
-            "name": row[1],
-            "teams": int(row[2]),
-            "slot": int(row[3]),
-            "seed": int(row[4]),
-            "live": bool(row[5]),
-            "saved": bool(row[6]),
-            "picks": _obj(row[7]),
-        }
-
-    return _with_db(run)
-
-
 # ---------- public ----------
 
 def save_league(name: str, league: dict, draft_season: int, my_slot: int,
@@ -480,10 +206,6 @@ def save_league(name: str, league: dict, draft_season: int, my_slot: int,
     Saving the same rosters again returns the existing name.
     """
     _check_owner(owner_id)
-    if using_db():
-        return _save_league_db(
-            name, league, draft_season, my_slot, rosters, live,
-            league_key, owner_id)
     return _save_league_file(
         name, league, draft_season, my_slot, rosters, live,
         league_key, owner_id)
@@ -492,15 +214,11 @@ def save_league(name: str, league: dict, draft_season: int, my_slot: int,
 def list_leagues(league_key: str | None, owner_id: str) -> list[str]:
     """Saved league names for this owner, newest first."""
     _check_owner(owner_id)
-    if using_db():
-        return _list_leagues_db(league_key, owner_id)
     return _list_leagues_file(league_key, owner_id)
 
 
 def load_league(name: str, owner_id: str, league_key: str) -> dict:
     _check_owner(owner_id)
-    if using_db():
-        return _load_league_db(name, owner_id, league_key)
     return _load_league_file(name, owner_id, league_key)
 
 
@@ -508,14 +226,9 @@ def save_draft(owner_id: str, payload: dict) -> None:
     """Replace this owner's in-progress draft. One draft per owner."""
     _check_owner(owner_id)
     body = _draft_payload(payload)
-    if using_db():
-        _save_draft_db(owner_id, body)
-    else:
-        _save_draft_file(owner_id, body)
+    _save_draft_file(owner_id, body)
 
 
 def load_draft(owner_id: str) -> dict | None:
     _check_owner(owner_id)
-    if using_db():
-        return _load_draft_db(owner_id)
     return _load_draft_file(owner_id)

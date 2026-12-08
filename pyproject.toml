@@ -1,7 +1,7 @@
 [project]
 name = "optimal-pick"
 version = "0.1.0"
-description = "ML + optimization pipeline for NFL fantasy drafts: projections, ILP lineups, Monte Carlo draft bot, and pick grades"
+description = "Fantasy draft assistant for NFL, NBA, and Premier League: ML projections, ILP lineups, Monte Carlo draft planning, and backtests on real seasons"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
@@ -9,7 +9,6 @@ dependencies = [
     "nflreadpy>=0.1.5",
     "numpy>=2.5.4",
     "pandas>=3.1.1",
-    "psycopg[binary]>=3.3.9",
     "pulp<3",
     "pyarrow>=26.0.1",
     "requests>=2.34.2",

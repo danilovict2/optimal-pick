@@ -1,91 +1,89 @@
 # Optimal Pick
 
-A fantasy draft war room for **NFL, NBA, and the Premier League**: ML-projected fantasy points, ILP-optimized lineups, a Monte Carlo draft bot, pick and draft grades, weekly start/sit advice — all backtested against real completed seasons.
+**A fantasy draft assistant for NFL, NBA, and the Premier League. It simulates the rest of your draft before every pick, and it was backtested on 1,000 drafts per strategy against real completed seasons.**
 
-## 🚀 Quick Start
+`Python` · `scikit-learn` · `PuLP (ILP)` · `NumPy` · `pandas` · `Streamlit` · `Monte Carlo simulation`
 
-Ensure you have [uv](https://docs.astral.sh/uv/getting-started/installation/) installed.
+Most fantasy tools give you a ranked list of players. Drafting is really a planning problem: the right pick depends on your roster and on what the other managers will take next. Optimal Pick treats it that way. It combines ML projections, exact lineup optimization, and Monte Carlo rollouts of the rest of the draft, and measures the result against what players actually did.
 
-### Clone the project
+## Results
 
-```bash
-git clone https://github.com/danilovict2/optimal-pick.git
-cd optimal-pick
-```
+All models were trained only on earlier seasons. Drafts were made as if before the 2025 (NFL) or 2025–26 (NBA, PL) season, then scored week by week with each roster's best legal lineup from **actual** points, so byes, injuries, and variance all count. The table shows average finish, plus top-3 rate (NFL, NBA) or 1st-place rate (PL).
 
-### Run the app
+| League | Monte Carlo planner | VOR bot (own baseline) | Best available (default) |
+|---|---|---|---|
+| NFL (12 teams) | 6.8 · top-3 22% | **6.5 · 26%** | 9.2 · 1.5% |
+| NBA (10 teams) | 6.5 · 19% | **5.4 · 32%** | 6.6 · 16% |
+| Premier League (8 teams) | 4.6 · 1st 13% | **4.4 · 13%** | 4.4 · 11% |
 
-```bash
-uv sync
-uv run streamlit run app.py
-```
+- In NFL, the planner finishes **2.4 places better** than the common "take the best projected player" approach, and makes the top 3 about 15 times as often.
+- The VOR bot is a second strategy I built as a strong baseline. Comparing the two is itself a finding: simulation-based planning pays off most where positions are scarce and different from each other (NFL). Where rosters are uniform (NBA) or the format fixes the squad shape (FPL's 2/5/5/3 quotas), plain value-over-replacement is already close to optimal.
 
-### Access it
+## Technical highlights
 
-Open [http://localhost:8501](http://localhost:8501). Pick a league in the sidebar, pick your draft slot, and hit **Start new draft**.
+- **No data leakage.** Features for season *y* use only seasons before *y*. The backtest model is trained through 2024 and never sees 2025.
+- **Exact optimization with a checked fast path.** Lineups are solved as an assignment-form integer linear program (PuLP/CBC), including flex slots and FPL formation limits. The simulation loop uses a NumPy greedy evaluator instead, and a test harness confirms it matches the ILP optimum on 200 of 200 random rosters per league. That harness found a real bug: FPL's formation limits made the "fill every slot" model infeasible, and the solver had been returning bad lineups silently.
+- **Monte Carlo draft planning.** At each pick, about 8 candidates are shortlisted by value-over-replacement and by marginal value to your roster. For each candidate, the rest of the draft is simulated dozens of times against realistic opponents (noisy value-based picks, legal rosters, late-round K/D/ST habits). Every simulated roster is scored by the optimizer, and the pick with the highest expected value is recommended. This takes about a second per pick.
+- **One engine for three sports.** The optimizer, simulator, and grader only see players (id, position, projection) and a league config. Adding a sport means writing one data module and adding one config entry. Sport-specific work stays in those modules: NFL kicker points are rebuilt from field-goal distances, D/ST scores come from team stats, and FPL players are keyed by stable IDs across seasons.
+- **Scoring that reflects real seasons.** My first backtest scored season totals, which made every strategy look better than it was. I rebuilt it to score week by week with real lineup rules.
 
-> The first load of each league downloads its data and trains the model (a minute or so). After that everything is cached — past seasons forever, the current season refreshed daily.
+## Features
 
-### Deploy
+- **Three leagues:** NFL (PPR, full K/D/ST lineup), NBA (points league, G/F/C), and Premier League (official FPL Draft rules with exact squad quotas).
+- **Draft recommendations:** a pick recommendation with an expected-value breakdown for each candidate.
+- **Live draft mode:** enter the picks from your real draft as they happen and get a recommendation at each of your turns.
+- **Pick and draft grades:** each pick is graded against thousands of simulated drafts, and the whole draft gets a letter grade.
+- **Season management:** finished drafts are saved as leagues, with weekly start/sit lineups based on recent form, injuries, byes, and availability.
+- **Saving:** leagues and in-progress drafts are saved under a key in the page URL, so you can close the tab mid-draft and pick up where you left off.
 
-The hosted app runs on Vercel from `Dockerfile.vercel`. See [DEPLOY.md](DEPLOY.md).
+## How it works
 
-## ✨ Features
-
-- 🏈🏀⚽ **Three leagues, one engine** — NFL (PPR, full K/D/ST lineup), NBA (points league, G/F/C), Premier League (official FPL Draft rules, exact 2/5/5/3 squads).
-- 🤖 **Monte Carlo draft bot** — every recommendation comes from simulating the rest of your draft dozens of times, in under ~2 s per pick.
-- 🎙️ **Live draft helper** — enter the real picks as they happen in your actual draft and get told who to take.
-- 📝 **Pick & draft grades** — every pick graded against thousands of simulated drafts; a letter grade for your whole draft at the end.
-- 📋 **My Team** — finished drafts are saved as leagues under the key in the page URL, so a reload brings the draft and those leagues back. Weekly lineups use recent form, injuries, byes, and availability flags.
-- 📈 **Honest backtests** — drafts replayed against what players *actually did*, scored week by week with real lineup rules.
-
-## 📖 Usage
-
-Everything lives in the app, but each stage is also a standalone CLI. League is `nfl` | `nba` | `fpl` (default `nfl`):
-
-| Command | What it does |
-| --- | --- |
-| `uv run python data_nfl.py` | Download + cache a league's data (also `data_nba.py`, `data_fpl.py`) |
-| `uv run python projections.py nba` | Train the model, print validation MAE and the projected top players |
-| `uv run python draft_sim.py fpl` | Simulate a full draft and time a Monte Carlo pick |
-| `uv run python backtest.py nfl 1000` | Run the full backtest (N drafts per strategy, parallel) |
-| `uv run python optimizer.py` | Verify the fast greedy evaluator matches the ILP in every league |
-| `uv run python grades.py` | Grade a simulated draft end to end |
-
-### League formats
+1. **Projections:** per-game stats are rolled up into player-season rows. A `HistGradientBoostingRegressor` per league predicts season fantasy points from the previous two seasons. Validation MAE is about 15–20% of a starter's season total in every league.
+2. **Lineup optimizer:** an ILP over each league's slots, flex spots, and formation limits, with the greedy evaluator used inside simulations.
+3. **Draft bot:** Monte Carlo rollouts of the remaining draft for each shortlisted candidate.
+4. **Backtest:** 1,000 seeded drafts per strategy from random draft slots, scored week by week against actual results.
 
 | | NFL | NBA | Premier League |
 |---|---|---|---|
 | Format | PPR, 12-team | Points (Yahoo-style), 10-team | Official FPL Draft, 8-team |
 | Lineup | QB, 2 RB, 2 WR, TE, FLEX, K, D/ST | 3 G, 3 F, C, 3 UTIL | XI: GKP + 3–5 DEF + 2–5 MID + 1–3 FWD |
-| Roster | 15 | 13 | 15 (exactly 2 GKP / 5 DEF / 5 MID / 3 FWD) |
-| Data | [nflverse](https://github.com/nflverse) via `nflreadpy` | stats.nba.com via `nba_api` | official FPL API + [vaastav archive](https://github.com/vaastav/Fantasy-Premier-League) |
+| Roster | 15 | 13 | 15 (2 GKP / 5 DEF / 5 MID / 3 FWD) |
+| Data | [nflverse](https://github.com/nflverse) via `nflreadpy` | stats.nba.com via `nba_api` | Official FPL API + [vaastav archive](https://github.com/vaastav/Fantasy-Premier-League) |
 
-League size is adjustable in the app; scoring is handled per sport (NFL kicker points from FG distance, D/ST from standard defensive scoring; NBA = PTS + 1.2·REB + 1.5·AST + 3·STL + 3·BLK − TO; FPL points are the official ones).
+## Run it locally
 
-## 🧠 How it works
+Requires [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
-1. **Projections** — per-game stats roll up to player-season rows; a `HistGradientBoostingRegressor` per league predicts season-total fantasy points from the previous two seasons (strictly no leakage: features for season *y* use only seasons < *y*). Newcomers get a low position-specific default.
-2. **Lineup optimizer** — an assignment-form ILP (PuLP/CBC) over each league's slots, flex spots, and formation caps; a fast greedy evaluator, verified identical to the ILP on 200 random rosters per league, runs inside simulations.
-3. **Draft bot** — at each of your picks, the top-8 candidates by value-over-replacement are evaluated by Monte Carlo rollouts of the rest of the draft against realistic opponents (VOR bots with noise, league-specific roster rules, late-round K/D/ST habits, forced legal lineups).
-4. **Backtest** — 1000 seeded drafts per strategy from random slots, every roster scored week by week with its best legal lineup from **actual** weekly points, so byes, injuries, and variance all count.
+```bash
+git clone https://github.com/danilovict2/optimal-pick.git
+cd optimal-pick
+uv sync
+uv run streamlit run app.py
+```
 
-## 📊 Backtest results
+Open [http://localhost:8501](http://localhost:8501), choose a league and draft slot in the sidebar, and click **Start new draft**. The first load of each league downloads its data and trains the model, which takes about a minute. After that, everything is cached.
 
-2025 (NFL) and 2025–26 (NBA, PL) seasons, 1000 drafts per strategy, trained only on earlier data:
+Each stage also runs as a standalone CLI. The league argument is `nfl`, `nba`, or `fpl`:
 
-| League | Monte Carlo (ours) | VOR bot (our baseline) | Best available (default) |
-|---|---|---|---|
-| NFL (of 12) | 6.8 · top-3 22% | **6.5 · 26%** | 9.2 · 1.5% |
-| NBA (of 10) | 6.5 · 19% | **5.4 · 32%** | 6.6 · 16% |
-| Premier League (of 8) | 4.6 · 1st 13% | **4.4 · 13%** | 4.4 · 11% |
+| Command | What it does |
+| --- | --- |
+| `uv run python data_nfl.py` | Download and cache a league's data (also `data_nba.py`, `data_fpl.py`) |
+| `uv run python projections.py nba` | Train the model, print validation MAE and top projections |
+| `uv run python draft_sim.py fpl` | Simulate a full draft and time a Monte Carlo pick |
+| `uv run python backtest.py nfl 1000` | Run the backtest (N drafts per strategy, in parallel) |
+| `uv run python optimizer.py` | Check that the greedy evaluator matches the ILP in every league |
+| `uv run python grades.py` | Grade a simulated draft end to end |
 
-Both of our strategies crush the default; the comparison between them is itself a finding. Monte Carlo planning buys the most where positions are scarce and heterogeneous (NFL, where it's neck-and-neck with the tuned VOR baseline), and buys little where rosters are homogeneous (NBA) or the format dictates squad shape (FPL's exact quotas) — there, simple value-over-replacement is already near-optimal.
+## Project layout
 
-## 🏗️ Architecture
-
-The engine is league-agnostic: the optimizer, draft sim, and grader only ever see players (id, name, position, projection) plus a config. Adding a sport = one data module implementing a small contract (positions, lag stats, player-seasons, weekly points, current form) + one entry in `config.py`.
-
-## 🤝 Contributing
-
-Pull requests are welcome! For major changes, please open an issue first to discuss what you would like to change.
+| File | Role |
+|---|---|
+| `config.py` | League rules: roster slots, flex, formation limits, team counts |
+| `data_*.py` | Per-sport data pipelines and fantasy scoring |
+| `projections.py` | Feature building and gradient-boosted projections |
+| `optimizer.py` | ILP lineup solver and greedy evaluator |
+| `draft_sim.py` | Opponent model, VOR bot, Monte Carlo planner |
+| `grades.py` | Pick and draft grading |
+| `backtest.py` | Season replay against actual weekly results |
+| `league_store.py` | Saving leagues and in-progress drafts |
+| `app.py` | Streamlit UI |

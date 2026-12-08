@@ -2,7 +2,6 @@
 start/sit -- for NFL, NBA, and Premier League (FPL Draft) leagues."""
 
 import json
-import os
 import secrets
 from pathlib import Path
 
@@ -16,7 +15,7 @@ from draft_sim import make_pool, mc_pick, snake_order, vor_pick
 from grades import draft_grade, pick_grade, simulate_reference
 from league_store import (
     StoreError, list_leagues, load_draft, load_league, resolve_picks,
-    save_draft, save_league, using_db, valid_owner,
+    save_draft, save_league, valid_owner,
 )
 from optimizer import best_lineup
 from projections import league_engine, league_module
@@ -148,7 +147,7 @@ if st.session_state.get("_remote_owner") != owner:
     except StoreError:
         st.session_state.remote_draft = None
         st.session_state.db_error = (
-            "Couldn't reach Tiger Data. Leagues may not save.")
+            "Couldn't load the saved draft.")
     st.session_state._remote_owner = owner
 
 saved_draft = st.session_state.get("remote_draft") or {}
@@ -162,10 +161,6 @@ with st.sidebar.expander("Open another key"):
     st.button("Open key", key="open_owner", on_click=open_other_key)
 if st.session_state.get("owner_error"):
     st.sidebar.error(st.session_state.owner_error)
-
-if os.environ.get("VERCEL") and not using_db():
-    st.sidebar.warning(
-        "Leagues will not survive a reload. Tiger Data is not connected.")
 
 if "sport" not in st.session_state:
     sport0 = saved_draft.get("sport")
@@ -257,7 +252,7 @@ def remember():
         save_draft(owner, payload)
     except StoreError:
         st.session_state.db_error = (
-            "Couldn't reach Tiger Data. This draft may not survive a reload.")
+            "Couldn't save this draft. It may not survive a reload.")
         return
     st.session_state._draft_sig = sig
     st.session_state.remote_draft = payload
@@ -444,8 +439,7 @@ with tab_draft:
                         d["saved"] = True
                     except StoreError:
                         st.session_state.db_error = (
-                            "Couldn't reach Tiger Data. This league is not "
-                            "saved yet.")
+                            "Couldn't save this league.")
                     else:
                         remember()
                 if d["saved"]:
@@ -600,7 +594,7 @@ with tab_team:
         saved_names = list_leagues(league_key, owner)
     except StoreError:
         st.session_state.db_error = (
-            "Couldn't reach Tiger Data. Saved leagues can't be loaded.")
+            "Saved leagues can't be loaded.")
         saved_names = []
     if not saved_names:
         hint("No leagues yet. Draft one first.")
@@ -609,7 +603,7 @@ with tab_team:
         try:
             lg = load_league(pick_league, owner, league_key)
         except StoreError:
-            st.error("Couldn't reach Tiger Data.")
+            st.error("Couldn't load that league.")
             lg = None
         if lg is None:
             lg = {}
